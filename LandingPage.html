@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Read and summarize PDF and Word files</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:#f5f5fa;color:#33333b;font:16px/1.5 system-ui,sans-serif;text-align:center;padding:48px 16px}
+h1{font-size:clamp(2rem,6vw,3rem);margin:0 0 8px}
+p{margin:8px 0;font-size:1.2rem}
+#drop{padding:32px;border:2px dashed transparent;border-radius:16px;max-width:640px;margin:0 auto}
+#drop.over{border-color:#e5322d;background:#fdecec}
+#pick{background:#e5322d;color:#fff;border:0;border-radius:12px;padding:28px 72px;font:600 1.6rem system-ui,sans-serif;cursor:pointer;box-shadow:0 3px 8px #0003}
+#pick:hover{background:#c91f1a}
+#pick:disabled{opacity:.6;cursor:wait}
+button:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid #1a56c4;outline-offset:3px}
+small{display:block;margin-top:12px}
+#progress{max-width:560px;margin:8px auto;text-align:left}
+#progress .bar{height:12px;background:#dcdce6;border-radius:6px;overflow:hidden}
+#fill{height:100%;width:0;background:#e5322d;transition:width .3s}
+#label{font-size:1rem;margin:6px 0 0}
+#result{max-width:800px;margin:24px auto;text-align:left}
+h2{font-size:1.2rem;margin:0 0 8px}
+textarea{width:100%;min-height:220px;padding:16px;border:1px solid #ccc;border-radius:8px;font:inherit;resize:vertical;background:#fff;color:inherit}
+pre{background:#fff;border:1px solid #ddd;border-radius:8px;padding:20px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:50vh;overflow:auto}
+details{margin-top:24px}
+summary{cursor:pointer;font-weight:600;margin-bottom:8px}
+.tool{padding:8px 16px;margin:8px 8px 8px 0;border:1px solid #bbb;border-radius:8px;background:#fff;color:inherit;cursor:pointer}
+</style>
+</head>
+<body>
+<h1>Read and summarize PDF and Word files</h1>
+<p>Upload a document, see its text and get a short summary.</p>
+<div id="drop">
+  <button id="pick">Select a file</button>
+  <input id="file" type="file" accept=".pdf,.doc,.docx" hidden>
+  <small>or drop a PDF, DOC or DOCX here (max 20 MB)</small>
+</div>
+<div id="progress" hidden>
+  <div class="bar" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="fill"></div></div>
+  <p id="label" role="status"></p>
+</div>
+<p id="status" role="status"></p>
+<section id="result" hidden>
+  <h2>Summary</h2>
+  <textarea id="summary" readonly aria-label="Summary"></textarea>
+  <button class="tool" id="copySummary">Copy summary</button>
+  <details>
+    <summary>Full text</summary>
+    <button class="tool" id="copy">Copy text</button>
+    <button class="tool" id="save">Download .txt</button>
+    <pre id="text"></pre>
+  </details>
+</section>
+<script>
+const $ = id => document.getElementById(id);
+let name = "document", timer;
+
+function setProgress(pct, label) {
+  $("fill").style.width = pct + "%";
+  $("progress").firstElementChild.setAttribute("aria-valuenow", Math.round(pct));
+  if (label) $("label").textContent = label + " " + Math.round(pct) + "%";
+}
+// Server-side steps have no real percentage, so the bar eases toward a ceiling until the step ends.
+function creep(from, to, label) {
+  clearInterval(timer);
+  let cur = from;
+  timer = setInterval(() => { cur += (to - cur) * 0.04; setProgress(cur, label); }, 300);
+}
+
+function upload(file) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/read");
+    xhr.upload.onprogress = e => e.lengthComputable && setProgress(e.loaded / e.total * 40, "Uploading");
+    xhr.upload.onload = () => creep(40, 65, "Reading text");
+    xhr.onerror = () => reject(new Error("Upload failed. Check your connection and try again."));
+    xhr.onload = () => {
+      let data = {};
+      try { data = JSON.parse(xhr.responseText); } catch {}
+      xhr.status === 200 ? resolve(data) : reject(new Error(data.detail || "Upload failed. Try again."));
+    };
+    const body = new FormData();
+    body.append("file", file);
+    xhr.send(body);
+  });
+}
+
+async function run(file) {
+  if (!file || $("pick").disabled) return;
+  $("pick").disabled = true;
+  $("result").hidden = true;
+  $("status").textContent = "";
+  $("progress").hidden = false;
+  setProgress(0, "Uploading");
+  try {
+    const doc = await upload(file);
+    name = file.name.replace(/\.[^.]+$/, "");
+    $("text").textContent = doc.text;
+    if (!doc.text) throw new Error("No text found in " + file.name + ".");
+    $("result").hidden = false;
+    $("summary").value = "";
+    let note = doc.unread_pages
+      ? " " + doc.unread_pages + " scanned page(s) were skipped because they contain only images."
+      : "";
+    creep(65, 95, "Summarizing");
+    const res = await fetch("/api/summarize", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: doc.text })
+    });
+    let data = {};
+    try { data = await res.json(); } catch {}
+    if (!res.ok) {
+      note += " " + (data.detail || "The summary failed (server error " + res.status + ").");
+    } else {
+      $("summary").value = data.summary;
+      if (data.truncated) note += " Only the first part of a very long document was summarized.";
+    }
+    clearInterval(timer);
+    setProgress(100, "Done");
+    $("status").textContent = doc.text.length + " characters read from " + file.name + "." + note;
+  } catch (e) {
+    clearInterval(timer);
+    $("progress").hidden = true;
+    $("status").textContent = e.message;
+  }
+  $("pick").disabled = false;
+}
+
+$("pick").onclick = () => $("file").click();
+$("file").onchange = e => { run(e.target.files[0]); e.target.value = ""; };
+for (const type of ["dragover", "dragleave", "drop"])
+  addEventListener(type, e => {
+    e.preventDefault();
+    $("drop").classList.toggle("over", type === "dragover");
+    if (type === "drop") run(e.dataTransfer.files[0]);
+  });
+async function copy(text) {
+  try { await navigator.clipboard.writeText(text); $("status").textContent = "Copied"; }
+  catch { $("status").textContent = "Copy was blocked. Select the text and copy it manually."; }
+}
+$("copy").onclick = () => copy($("text").textContent);
+$("copySummary").onclick = () => copy($("summary").value);
+$("save").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([$("text").textContent], { type: "text/plain" }));
+  a.download = name + ".txt";
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
+</script>
+</body>
+</html>
