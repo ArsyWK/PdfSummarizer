@@ -12,7 +12,7 @@ from openai import OpenAI
 MODEL_NAME = "qwen-instruct"
 # ServerLLM
 client = ChatOpenAI(
-    base_url="http://100.90.50.117:8005/v1",
+    base_url="",
     api_key="none",
     model=MODEL_NAME,
     extra_body={"truncate_prompt_tokens": 7000},
@@ -119,13 +119,6 @@ llm = agent_builder.compile()
 
 
 
-  # this is S_n
-
-# with open(Output, "a", encoding="utf-8") as op:
-#     # op.write(pre)
-#     # op.write(sum)
-#     op.write(final_summary)
-# endregion
 
 
 
